@@ -3294,6 +3294,15 @@ impl Editor {
     }
 
     pub fn cut(&mut self) {
+        // A pasted package has no PackageLink on the server (live_sync::plan
+        // can't create one), and the original would already be deleted there.
+        if self.live_team_create_ids().is_some()
+            && !self.live_team_create_read_only()
+            && crate::live_sync::has_package_link(&self.game.doc, &self.game.doc.selection)
+        {
+            self.warn("Packages can't be cut in Team Create, because the pasted copy would lose its link. Drag the package in the Explorer to move it.");
+            return;
+        }
         if self.copy() {
             let sel = self.game.doc.selection.clone();
             self.game.doc.remove(&sel);
