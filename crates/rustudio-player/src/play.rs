@@ -9455,14 +9455,12 @@ impl Game {
         let client_count = self.play.as_ref().map_or(0, |s| s.client_count);
         for idx in 0..client_count {
             self.swap_client(idx);
-            if let Some(h) = self.play.as_mut().and_then(|s| {
-                std::mem::take(&mut s.game.reset_request)
-                    .then(|| s.character.as_ref().map(|c| c.humanoid))
-                    .flatten()
-            }) {
-                self.with_side(Side::Server, |rt, _, _| {
-                    rt.set(h, "Health", Value::Number(0.0));
-                });
+            if self.take_menu_reset() {
+                if let Some(h) = self.play.as_ref().and_then(|s| s.character.as_ref()).map(|c| c.humanoid) {
+                    self.with_side(Side::Server, |rt, _, _| {
+                        rt.set(h, "Health", Value::Number(0.0));
+                    });
+                }
             }
             // The menu's Settings: UserGameSettings changes on the client.
             let menu_lua = self

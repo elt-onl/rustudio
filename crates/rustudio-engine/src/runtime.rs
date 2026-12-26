@@ -744,6 +744,10 @@ side {
     pub topbar_off: bool,
     /// The free area published by the active top-bar CoreScript.
     pub topbar_inset: Option<LRect>,
+    /// What the in-game menu's reset does without CoreScripts
+    /// (StarterGui:SetCore("ResetButtonCallback")). `collect` keeps its
+    /// BindableEvent even if no script holds it.
+    pub reset_button: ext::ResetButton,
     /// Current Enum.HumanoidStateType name per Humanoid (Humanoid:GetState).
     pub humanoid_states: HashMap<Ref, &'static str>,
     /// The players' Humanoids whose Died has fired for this side's scripts.
@@ -2594,6 +2598,7 @@ impl World {
             core_gui_off: HashSet::new(),
             topbar_off: false,
             topbar_inset: None,
+            reset_button: Default::default(),
             humanoid_states: HashMap::new(),
             died_told: HashSet::new(),
             states_disabled: HashMap::new(),
@@ -18229,6 +18234,7 @@ fn resolve_require_alias(lua: &Lua, ctx: Ref, raw_alias: &str, full_path: &str) 
         // (`gc_step`). A trickle (a GUI script swapping a few labels) isn't.
         let arrived = w.orphans.len().saturating_sub(w.orphans_seen) >= mech::GC_BUSY_ORPHANS;
         let root = w.d().dom.root_ref();
+        let reset_button = w.reset_button;
         let mut looked = 0usize;
         let mut freed: Vec<Ref> = Vec::new();
         let mut subtree = Vec::new();
@@ -18262,6 +18268,7 @@ fn resolve_require_alias(lua: &Lua, ctx: Ref, raw_alias: &str, full_path: &str) 
             // every pass was 45-70 ms twice a second.
             let held = |x: Ref| {
                 pinned(x)
+                    || reset_button == ext::ResetButton::Fire(x)
                     || actor_roots.contains(&x)
                     || c.slots.get(&x).is_some_and(|slot| {
                         // Slots contain only userdata or nil. Luau's
@@ -26111,6 +26118,33 @@ mod weld_offset_tests {
             out.iter().any(|(_, s)| s.starts_with("BROKEN false SetCore: Unexpected error while invoking callback: nope")),
             "{out:?}"
         );
+    }
+
+    /// The menu's reset follows the last value SetCore took, and the
+    /// collector leaves its BindableEvent alone when no script holds it.
+    #[test]
+    fn the_menus_reset_is_what_set_core_last_said() {
+        let rt = Runtime::new().unwrap();
+        let mut w = World::new(Document::new_place(), RunMode::Play);
+        w.side = Side::Client;
+        rt.enter(w);
+        rt.bind_globals().unwrap();
+        let set = |value: &str| {
+            let code = format!("game:GetService('StarterGui'):SetCore('ResetButtonCallback', {value})");
+            rt.lua.load(code).exec().unwrap();
+            ext::reset_button(&rt.lua)
+        };
+        assert_eq!(ext::reset_button(&rt.lua), ext::ResetButton::Kill, "before any SetCore");
+        let ext::ResetButton::Fire(event) = set("Instance.new('BindableEvent')") else { panic!("no event") };
+        rt.lua.gc_collect().unwrap();
+        rt.lua.gc_collect().unwrap();
+        rt.collect(&|_| false, 1000);
+        assert!(rt.world_mut().unwrap().d().dom.get_by_ref(event).is_some(), "the event was freed");
+        assert_eq!(set("'nonsense'"), ext::ResetButton::Fire(event), "a refused value changes nothing");
+        assert_eq!(set("true"), ext::ResetButton::Kill);
+        assert_eq!(set("false"), ext::ResetButton::Off);
+        assert_eq!(set("true"), ext::ResetButton::Kill);
+        rt.leave();
     }
 
     /// With the CoreScripts running, SetCore / GetCore of a name no

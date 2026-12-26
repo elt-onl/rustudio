@@ -5962,6 +5962,35 @@ mod parallel_solo_parity_tests {
         );
     }
 
+    /// A guest's reset asks the guest's own scripts (SetCore
+    /// ResetButtonCallback) before the server hears of it. The guest's proxy
+    /// on the server isn't asked.
+    #[test]
+    fn a_guests_reset_does_what_the_games_scripts_set() {
+        let mut pair = LocalSoloPair::without_idle();
+        pair.wait_character();
+        let off = "game.StarterGui:SetCore('ResetButtonCallback', false)";
+        assert_eq!(pair.host.run_luau_client(0, off), None);
+        let mut reset = |code: &str| {
+            assert_eq!(pair.guest_game.run_luau(Side::Client, code), None);
+            pair.guest_game.play.as_mut().unwrap().game.reset_request = true;
+            for _ in 0..20 {
+                pair.step(&PlayKeyboard::unfocused());
+            }
+            let fired = LocalSoloPair::eval(&mut pair.guest_game, Side::Client, "_G.resets");
+            let health = "game.Players:GetPlayers()[1].Character.Humanoid.Health";
+            (fired, LocalSoloPair::eval(&mut pair.host, Side::Server, health))
+        };
+        let expected = |fired: &str, health: &str| (fired.to_string(), health.to_string());
+        let event = "_G.resets = 0
+            local event = Instance.new('BindableEvent')
+            event.Event:Connect(function() _G.resets += 1 end)
+            game.StarterGui:SetCore('ResetButtonCallback', event)";
+        assert_eq!(reset(event), expected("1", "100"));
+        assert_eq!(reset(off), expected("1", "100"));
+        assert_eq!(reset("game.StarterGui:SetCore('ResetButtonCallback', true)"), expected("1", "0"));
+    }
+
     #[test]
     fn parallel_solo_escape_menu_reset_leave_placement_and_server_cam() {
         // 1. ResetCharacter via Guest -> Host sets Humanoid.Health = 0.

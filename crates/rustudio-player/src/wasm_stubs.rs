@@ -593,6 +593,7 @@ pub mod play_worker {
         pub(crate) hotbar: Vec<(String, String, bool)>,
         pub(crate) status: String,
         pub(crate) settings: Option<crate::play::game::game_menu::MenuSettings>,
+        pub(crate) reset_off: bool,
         pub(crate) sim_steps: Option<u64>,
     }
 

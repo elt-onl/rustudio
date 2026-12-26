@@ -10818,16 +10818,15 @@ struct CoreGuiState {
     doc_id: u64,
     chat_active: Option<Value>,
     chat_sent: std::collections::VecDeque<Value>,
-    /// PointsNotificationsActive, BadgesNotificationsActive, ResetButtonCallback,
+    /// PointsNotificationsActive, BadgesNotificationsActive,
     /// DevConsoleVisible, AvatarContextMenuEnabled
-    switches: [Option<bool>; 5],
+    switches: [Option<bool>; 4],
     events: std::collections::HashMap<String, Ref>,
 }
 
-const CORE_SWITCHES: [(&str, bool); 5] = [
+const CORE_SWITCHES: [(&str, bool); 4] = [
     ("PointsNotificationsActive", true),
     ("BadgesNotificationsActive", true),
-    ("ResetButtonCallback", true),
     ("DevConsoleVisible", false),
     ("AvatarContextMenuEnabled", false),
 ];
@@ -11100,6 +11099,23 @@ fn set_core_prompt(lua: &Lua, name: &str, val: &Value, themselves: &str) -> mlua
     Ok(())
 }
 
+/// What the in-game menu's reset does (SetCore ResetButtonCallback).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResetButton {
+    /// The character's Health goes to 0.
+    #[default]
+    Kill,
+    /// A script turned it off, so nothing happens.
+    Off,
+    /// A script's BindableEvent fires instead.
+    Fire(Ref),
+}
+
+/// `World::reset_button` of the DataModel this VM is in.
+pub fn reset_button(lua: &Lua) -> ResetButton {
+    world(lua).map_or_else(|_| ResetButton::default(), |w| w.reset_button)
+}
+
 /// StarterGui:GetCore for a name no CoreScript registered (services.luau
 /// LM.GetCore asks the registry first).
 pub fn get_core_native(lua: &Lua, key: &Value) -> mlua::Result<Value> {
@@ -11112,6 +11128,9 @@ pub fn get_core_native(lua: &Lua, key: &Value) -> mlua::Result<Value> {
         return Ok(Value::Boolean(!world(lua)?.topbar_off));
     }
     if !server {
+        if ks == "ResetButtonCallback" {
+            return Ok(Value::Boolean(reset_button(lua) != ResetButton::Off));
+        }
         if let Some(idx) = CORE_SWITCHES.iter().position(|(n, _)| *n == ks) {
             let on = with_core_gui(lua, |st| st.switches[idx].unwrap_or(CORE_SWITCHES[idx].1))?;
             return Ok(Value::Boolean(on));
@@ -11688,19 +11707,24 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
                     }
                 }
                 "SendNotification" | "VREnableControllerModels" | "VRLaserPointerMode" => {}
+                "ResetButtonCallback" => {
+                    let event = opt_inst(&val).filter(|_| is_inst_class(lua, &val, "BindableEvent"));
+                    let mut w = world(lua)?;
+                    match (&val, event) {
+                        (_, Some(event)) => w.reset_button = ResetButton::Fire(event),
+                        (Value::Boolean(true), _) => w.reset_button = ResetButton::Kill,
+                        (Value::Boolean(false), _) => w.reset_button = ResetButton::Off,
+                        _ => w.output.push((
+                            rustudio_core::log::Level::Warn,
+                            "ResetButtonCallback must be set to a BindableEvent or a boolean".into(),
+                        )),
+                    }
+                }
                 other => {
                     if let Some(idx) = CORE_SWITCHES.iter().position(|(n, _)| *n == other) {
                         let on = match (other, &val) {
                             ("AvatarContextMenuEnabled", v) => Some(!matches!(v, Value::Nil | Value::Boolean(false))),
                             (_, Value::Boolean(b)) => Some(*b),
-                            ("ResetButtonCallback", v) if is_inst_class(lua, v, "BindableEvent") => Some(true),
-                            ("ResetButtonCallback", _) => {
-                                world(lua)?.output.push((
-                                    rustudio_core::log::Level::Warn,
-                                    "ResetButtonCallback must be set to a BindableEvent or a boolean".into(),
-                                ));
-                                None
-                            }
                             ("DevConsoleVisible", _) => {
                                 set_core_refuse(lua, "DevConsoleVisible must be given a boolean value.")?;
                                 None

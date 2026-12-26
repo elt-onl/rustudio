@@ -20,7 +20,7 @@ use rbx_dom_weak::types::Ref;
 use rustudio_core::log::LogLine;
 use rustudio_engine::{
     gui::{GuiBox, GuiEvent},
-    runtime::Side,
+    runtime::{ext, Side},
 };
 use rustudio_render::snapshot::{RenderSnapshot, SnapshotSource};
 
@@ -649,15 +649,16 @@ fn capture_client_frame(
 ) -> Option<ClientPublishedFrame> {
     game.play.as_ref()?;
     let (chat_on, topbar_inset) = game.play_topbar();
-    let (backpack_on, emotes_on, settings) = game
+    let (backpack_on, emotes_on, settings, reset_off) = game
         .with_play_side(Side::Client, |rt, _, _| {
             let (backpack_on, emotes_on) = rt.world_mut().map_or((true, true), |w| {
                 (!w.core_gui_off.contains("Backpack"), !w.core_gui_off.contains("EmotesMenu"))
             });
             let settings = crate::play::game::game_menu::user_game_settings(&rt.lua);
-            (backpack_on, emotes_on, settings)
+            let reset_off = ext::reset_button(&rt.lua) == ext::ResetButton::Off;
+            (backpack_on, emotes_on, settings, reset_off)
         })
-        .unwrap_or((true, true, None));
+        .unwrap_or((true, true, None, false));
     let status = game.play_status().unwrap_or_default();
     let has_character = game.play_has_character();
     let hotbar = game.play_hotbar();
@@ -672,6 +673,7 @@ fn capture_client_frame(
         hotbar,
         status,
         settings,
+        reset_off,
         // Guest clients do not own server simulation physics; keep `None` so
         // applying a parallel client frame never overwrites the server's count.
         sim_steps: None,
@@ -1128,6 +1130,7 @@ fn run_client_thread(
                                         hotbar: Default::default(),
                                         status: Default::default(),
                                         settings: None,
+                                        reset_off: false,
                                         sim_steps: None,
                                     },
                                     mouse_behavior: 0,
@@ -1563,6 +1566,7 @@ mod tests {
                 hotbar: Default::default(),
                 status: Default::default(),
                 settings: None,
+                reset_off: false,
                 sim_steps: None,
             },
             mouse_behavior: 0,

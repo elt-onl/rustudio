@@ -1671,7 +1671,7 @@ impl Game {
         }
 
         // Escape menu Reset Character
-        if self.play.as_mut().is_some_and(|s| std::mem::take(&mut s.game.reset_request)) {
+        if self.take_menu_reset() {
             out_actions.push(GuestAction::ResetCharacter);
         }
     }

@@ -696,6 +696,64 @@ mod tests {
         game.stop_play(&mut ());
     }
 
+    /// The menu is drawn on this thread and the client's scripts run on
+    /// another. A reset they turned off (SetCore ResetButtonCallback) is off
+    /// here too, and its question closes if it was up.
+    #[test]
+    fn a_reset_turned_off_by_the_workers_client_is_off_in_the_menu() {
+        use crate::play::game::game_menu::MenuPage;
+
+        let mut game = Game::new(None);
+        game.keep_game_settings = false;
+        game.fixed_dt = Some(1.0 / 60.0);
+        game.start_play_threaded(RunMode::Play, &mut (), false, None);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(rustudio_engine::ti::build_font_definitions(&Default::default()));
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut frame = |game: &mut Game, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| game.game_menu(ui, rect)).textures_delta.clear();
+        };
+        let set = |game: &mut Game, value: &str| {
+            let code = format!("game.StarterGui:SetCore('ResetButtonCallback', {value})");
+            assert_eq!(game.run_luau(Side::Client, &code), None);
+            for _ in 0..3 {
+                game.play_tick(&egui::Context::default(), 1.0 / 60.0, &mut (), false, false);
+                game.play_thread.as_ref().unwrap().worker.submit(|_, _| ()).unwrap().recv().unwrap();
+            }
+        };
+        let page = |game: &Game| game.play.as_ref().unwrap().game.menu.page;
+        for _ in 0..2 {
+            set(&mut game, "true");
+        }
+        game.toggle_game_menu();
+        game.play.as_mut().unwrap().game.menu.changed_at = None;
+        frame(&mut game, Vec::new());
+        let button = game.play.as_ref().unwrap().game.menu.rects["reset"].center();
+        let mut click = |game: &mut Game| {
+            for pressed in [true, false] {
+                let press = egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(game, vec![egui::Event::PointerMoved(button), press]);
+            }
+            page(game)
+        };
+
+        set(&mut game, "false");
+        assert_eq!(click(&mut game), MenuPage::People);
+        set(&mut game, "true");
+        assert_eq!(click(&mut game), MenuPage::ConfirmReset);
+        set(&mut game, "false");
+        assert!(game.game_menu_keys(&[egui::Key::Enter]));
+        let g = &game.play.as_ref().unwrap().game;
+        assert_eq!((g.menu.page, g.menu_open, g.reset_request), (MenuPage::People, true, false));
+        game.stop_play(&mut ());
+    }
+
     #[test]
     fn async_play_start_finishes_via_poll_without_blocking() {
         let mut game = Game::new(None);
@@ -1544,7 +1602,7 @@ use rbx_dom_weak::types::Ref;
 use rustudio_core::{doc::{Document, Reader}, log::LogLine};
 use rustudio_engine::{
     gui::{GuiBox, GuiEvent},
-    runtime::{RunMode, Side},
+    runtime::{ext, RunMode, Side},
 };
 use rustudio_render::{
     camera::Camera,
@@ -1573,6 +1631,8 @@ pub struct PlayView {
     /// The client's UserGameSettings (the in-game menu's Settings page
     /// shows them; the main thread has no client to ask).
     pub(crate) settings: Option<crate::play::game::game_menu::MenuSettings>,
+    /// A script turned the menu's reset off (SetCore ResetButtonCallback).
+    pub(crate) reset_off: bool,
     /// Completed physics steps of the session's world, `None` while in flight.
     pub(crate) sim_steps: Option<u64>,
 }
@@ -2507,13 +2567,14 @@ impl Publication {
             PublishedFrame::Reuse
         } else {
             let (chat_on, topbar_inset) = game.play_topbar();
-            let (backpack_on, emotes_on, settings) = game.with_play_side(Side::Client, |rt, _, _| {
+            let (backpack_on, emotes_on, settings, reset_off) = game.with_play_side(Side::Client, |rt, _, _| {
                 let (backpack_on, emotes_on) = rt.world_mut().map_or((true, true), |w| {
                     (!w.core_gui_off.contains("Backpack"), !w.core_gui_off.contains("EmotesMenu"))
                 });
                 let settings = crate::play::game::game_menu::user_game_settings(&rt.lua);
-                (backpack_on, emotes_on, settings)
-            }).unwrap_or((true, true, None));
+                let reset_off = ext::reset_button(&rt.lua) == ext::ResetButton::Off;
+                (backpack_on, emotes_on, settings, reset_off)
+            }).unwrap_or((true, true, None, false));
             let status = game.play_status().unwrap_or_default();
             let (
                 showing,
@@ -2555,6 +2616,7 @@ impl Publication {
                     hotbar: game.play_hotbar(),
                     status,
                     settings,
+                    reset_off,
                     sim_steps: s.physics.sim_steps().or(s.last_sim_steps),
                 };
                 let server_id = (s.showing == Side::Client).then(|| s.other_doc_id()).flatten();
@@ -5068,6 +5130,7 @@ mod server_mailbox_tests {
                     hotbar: Default::default(),
                     status: Default::default(),
                     settings: None,
+                    reset_off: false,
                     sim_steps: None,
                 },
                 time: 0.0,
